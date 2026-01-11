@@ -14,14 +14,23 @@ tech:
      - HTTP streaming: chunked response of raw H.264 NAL units (or similar minimal framing)
    - if no suitable library exists, construct the stream and playback control as minimally as possible
 
+project structure:
+ - no workspaces/monorepo tooling
+ - keep `api-server/` and `web-client/` as separate projects
+ - provide a root startup script that launches both
+
 ## Config: specify a config.ts 
  - have a list of streams -> configure h264 or raw avi video file system paths to stream up to 8 videos simultaneously
  - maxStreams setting (up to 8 simlutaneous)
  - each stream should have an id field to identify it for the api
  - specify ports for API server and streaming server
  - specify streaming transport(s) enabled and default transport (default WebSocket)
+ - WebSocket framing should be configurable:
+   - option to send raw NAL bytes only
+   - option to send a minimal per-chunk header + NAL bytes (default)
  - specify session mode defaults (stateful vs reconnect)
  - auth mode: m2m token (default) with option to use JWT later
+ - config is code-first for now (just `config.ts`, no env override requirements yet)
 
 
  ## API Requirements
@@ -33,6 +42,7 @@ tech:
      - it should return up to 8 stream entries and include:
        - stream URLs (for the configured transport(s))
        - metadata: duration, FPS, codec, etc.
+      - metadata is best-effort (use ffprobe/ffmpeg where needed)
   - an endpoint called scrub that can take the id of a stream and a SMPTE timecode (HH:MM:SS:FF) to enable the frontend to scrub the time to continue streaming the specified video by id
     - there should be an option scrubAll that sets the streaming playhead for all videos to the same SMPTE timecode
     - session mode should be supported as a mode:
@@ -40,12 +50,17 @@ tech:
       - reconnect: scrub returns data needed for client to reconnect from a new playhead
   - a startup script that launches both the streaming server and the API
 
+  - streaming endpoints should be separate per transport (do not rely on HTTP upgrade):
+    - WebSocket endpoint (default transport)
+    - HTTP streaming endpoint
+
 ## streaming requirements
   - even if it loads the same source video for a stream, open new handles to it so enable playback at different points
   - the stream framerate should be configurable (and the streamer needs to translate the scrub/jog timecode to map appropriately)
   - to simluate the real server, it needs to support and default to 120 FPS
   - FFmpeg is allowed, but output must simulate the real server:
     - provide unmuxed/elementary H.264 to the transport (raw NAL units), not mp4/fMP4
+  - cross-origin support is required (enable CORS for the API and streaming endpoints)
 
 
 
@@ -60,6 +75,7 @@ Vite app using the latest react, and typescript. State and API requests should u
   - which muxing library to use 
   - default session mode: stateful (with ability to switch)
   - default streaming transport: WebSocket (with ability to switch if enabled server-side)
+  - cross-origin: the web client will call the API and streaming server cross-origin (no proxy requirement)
 
 ## User Interface
   - Basic website with a top-nav, profile button, simple profile page 
@@ -70,12 +86,17 @@ Vite app using the latest react, and typescript. State and API requests should u
        - a dropdown to select the muxing library to use (may have to interrupt stream playback and start over)
        - a dropdown to select streaming session mode: stateful vs reconnect (default stateful)
     - it should show an HTML5 video player with custom controls for each stream in a grid view that sizes to fit the browser
+      - show 4 streams by default, with a button/toggle to show all 8
       - player should have a scrubbing bar (sub-component) that loads the full duration of the stream
       - when synchronize is selected, all scrubbers should move to the same position in the scrubbing bar   
       - clicking the video once should pause/unpause. if synchronize is true, they should all pause/unpause (use redux to manage the state)
       - mute/unmute button
       - fullscreen button
       - page reload should set time to zero
+
+    - session mode selection is fixed per streaming session
+      - changing session mode should reload/reconnect the stream
+      - the UI should update scrub/playback behavior to match the selected session mode
 
 
 ## Pre Muxing to support raw HTML5 Video
@@ -104,18 +125,13 @@ Transmuxing: The raw H.264 NAL units must be packaged into a fragmented MP4 (fMP
 Transmission: The fMP4 chunks are sent to the browser, typically over WebSockets for low latency, or via HTTP progressive download/DASH/HLS protocols.
 Client-Side Playback: The chosen library (like jMuxer or h264-live-player) in your TypeScript application uses the browser's MediaSource Extensions API to feed these chunks into an HTML <video> element. 
 
-# Questions Asked for clarity:
 
-Transport: do you want the streaming server to send video over WebSocket (common for raw H.264 NAL feeding) or HTTP chunked (or something else)?
-Timecode format: for scrub / scrubAll, should timecode be seconds, milliseconds, frame number, or SMPTE? Absolute vs relative?
-Server dependencies: is using FFmpeg acceptable to seek/demux and output raw H.264, or must this be pure Node?
-GET /streams shape: should it return all up to 8 stream entries (client chooses 4), or return only 4 at a time?
-Fake auth: should permissions live in an Authorization: Bearer … token payload (JSON), and what are the exact permission flags you want?
-Scrub behavior: should scrubbing require reconnect (stateless) or should it update an existing streaming session (stateful)?
-
-1. i think WebSocket raw h.264 Can we make it configurable and run both types of streaming? It should have a default of WebSocket and specify in the config 
-2. SMPTE
-3. we can use ffmpeg, but we need to provide unmuxed video to the stream to simulate the real server
-4. it should return up to 8 at a time
-5. make it a secret m2m token, not JWT. But leave the option open to use JWT. For the fake m2m token, just assign roles on the backend for read: true and write: false
-6. lets add stateful or reconnect as an option to the videoplayer and streaming API. the UI can have a dropdown to select which and default to stateful
+## Decisions (locked in)
+- No workspaces; use separate `api-server/` + `web-client/` projects and a root startup script.
+- Config is `config.ts` only for now.
+- Streaming endpoints are separate for WebSocket vs HTTP.
+- WebSocket chunk framing is configurable; default includes a minimal header.
+- Auth uses `Authorization: Bearer <token>` with a secret m2m token by default (JWT optional later).
+- Session mode (stateful vs reconnect) is negotiated at stream start and fixed for that session; switching requires reconnect.
+- Player shows 4 streams by default with a UI toggle to show all 8.
+- Metadata is best-effort; cross-origin calls are expected (CORS enabled).
